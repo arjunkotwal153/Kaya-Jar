@@ -1,8 +1,3 @@
-import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
-import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-
 const HF = "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/";
 const ASSETS = {
   heroPoster: "hf_20261203_110247_1c233d48-f978-443f-b68a-6f1085fb7098.png",
@@ -22,6 +17,11 @@ const flavours = [
   { name: "Salted", description: "A pinch of sea salt over fresh coconut cream.", glow: "#ede3cc", ink: "#f4eddf", model: "salted" },
   { name: "Ube", description: "Purple yam, cooked low until smooth and velvety.", glow: "#8c4fd4", ink: "#be92f2", model: "ube" }
 ];
+const flavourGlowColors = flavours.map(({ glow }) => [
+  parseInt(glow.slice(1, 3), 16),
+  parseInt(glow.slice(3, 5), 16),
+  parseInt(glow.slice(5, 7), 16)
+]);
 const $ = (selector) => document.querySelector(selector);
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -63,7 +63,11 @@ let heroP = 0;
 let heroTarget = 0;
 let T = 0;
 let Tt = 0;
+let transitionFrom = 0;
+let transitionStartedAt = 0;
+let transitionDurationMs = 0;
 let lastFrame = performance.now();
+let animationFrame = 0;
 let lastWheel = 0;
 let lastStep = 0;
 let recentPeak = 0;
@@ -73,7 +77,16 @@ let touchTotal = 0;
 let toastTimer = 0;
 let currentVideo = null;
 let videoSource = 0;
-let lastVideoTime = -1;
+let lastVideoSeekAt = 0;
+let threeStarted = false;
+let secondClipPreloading = false;
+let THREE = null;
+let GLTFLoader = null;
+let MeshoptDecoder = null;
+let RoomEnvironment = null;
+let orbitLayout = null;
+let lastStageColor = "";
+let lastRenderedState = null;
 let lastAnnouncedState = -1;
 let modelsReady = false;
 let renderer = null;
@@ -83,10 +96,22 @@ let pmrem = null;
 let jarGroups = [];
 let dissolves = { a: null, b: null };
 
-function initThree() {
+async function initThree() {
+  if (threeStarted) return;
+  threeStarted = true;
   try {
+    const [threeModule, loaderModule, meshoptModule, environmentModule] = await Promise.all([
+      import("three"),
+      import("three/addons/loaders/GLTFLoader.js"),
+      import("three/addons/libs/meshopt_decoder.module.js"),
+      import("three/addons/environments/RoomEnvironment.js")
+    ]);
+    THREE = threeModule;
+    GLTFLoader = loaderModule.GLTFLoader;
+    MeshoptDecoder = meshoptModule.MeshoptDecoder;
+    RoomEnvironment = environmentModule.RoomEnvironment;
     renderer = new THREE.WebGLRenderer({ canvas: $("#gl"), alpha: true, antialias: true, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
@@ -100,13 +125,13 @@ function initThree() {
     pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromScene(new RoomEnvironment(), .04).texture;
     renderer.setSize(innerWidth, innerHeight, false);
-    $("#gl").style.visibility = "visible";
+    $("#gl").style.visibility = "hidden";
     loadModels();
   } catch (error) {
     console.warn("3D renderer unavailable; using the lightweight jar illustration.", error);
     $("#gl").style.visibility = "hidden";
     fallbackJar.classList.add("is-visible");
-  }
+      }
 }
 
 function normalizeModel(model) {
@@ -144,10 +169,19 @@ async function loadModels() {
       const width = normalizeModel(content);
       root.add(content);
       root.userData.aspect = width || .735;
-      root.visible = false;
+      root.userData.warmed = false;
+      root.visible = true;
       scene.add(root);
       jarGroups[i] = root;
-      renderer.render(scene, camera);
+      try {
+        await renderer.compileAsync(scene, camera);
+        renderer.render(scene, camera);
+      } catch (error) {
+        console.warn(`Could not prewarm the ${flavours[i].name} 3D jar; it will compile when first shown.`, error);
+      }
+      root.visible = false;
+      root.userData.warmed = true;
+      lastRenderedState = null;
       await new Promise((resolve) => requestAnimationFrame(resolve));
     } catch (error) {
       console.warn(`Could not load the ${flavours[i].name} 3D jar; the illustration fallback remains available.`, error);
@@ -155,17 +189,19 @@ async function loadModels() {
   }
   modelsReady = jarGroups.some(Boolean);
   if (modelsReady) fallbackJar.classList.remove("is-visible");
+  scheduleAnimation();
 }
 
 function resize() {
+  lastRenderedState = null;
   if (renderer && camera) {
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
     renderer.setSize(innerWidth, innerHeight, false);
   }
   for (const canvas of [canvasA, canvasB]) {
-    const ratio = Math.min(devicePixelRatio || 1, 2);
+    const ratio = Math.min(devicePixelRatio || 1, 1.5);
     canvas.width = Math.round(innerWidth * ratio);
     canvas.height = Math.round(innerHeight * ratio);
     canvas.style.width = `${innerWidth}px`;
@@ -174,8 +210,10 @@ function resize() {
   if (orbitBack.dataset.size) updateOrbitRing(parseFloat(orbitBack.dataset.size));
   dissolves.a = createDissolve();
   dissolves.b = createDissolve();
+  layoutOrbit();
   renderDissolve(canvasA, dissolves.a, 0, "#f6f3ee", innerWidth / 2, innerHeight / 2, "a");
   renderDissolve(canvasB, dissolves.b, 0, "#e7dfd2", innerWidth / 2, innerHeight / 2, "b");
+  scheduleAnimation();
 }
 
 function createDissolve() {
@@ -183,13 +221,30 @@ function createDissolve() {
   const cols = Math.ceil(innerWidth / cell);
   const rows = Math.ceil(innerHeight / cell);
   let seed = 7;
-  const values = new Float32Array(cols * rows);
-  for (let i = 0; i < values.length; i++) {
+  const thresholds = new Float32Array(cols * rows);
+  const centerX = innerWidth / 2;
+  const centerY = innerHeight * (isPortraitMobile() ? .4 : .455);
+  const maxDist = Math.max(
+    Math.hypot(centerX, centerY),
+    Math.hypot(innerWidth - centerX, centerY),
+    Math.hypot(centerX, innerHeight - centerY),
+    Math.hypot(innerWidth - centerX, innerHeight - centerY)
+  );
+  for (let i = 0; i < thresholds.length; i++) {
     seed = seed * 16807 % 2147483647;
-    values[i] = seed / 2147483647;
+    const x = i % cols;
+    const y = Math.floor(i / cols);
+    const px = x * cell + cell / 2;
+    const py = y * cell + cell / 2;
+    thresholds[i] = .6 * (Math.hypot(px - centerX, py - centerY) / maxDist) + .4 * (seed / 2147483647);
   }
-  const maxDist = Math.hypot(innerWidth / 2, innerHeight / 2);
-  return { cell, cols, rows, values, maxDist, lastKey: "" };
+  const surface = document.createElement("canvas");
+  surface.width = cols;
+  surface.height = rows;
+  const surfaceContext = surface.getContext("2d", { alpha: true });
+  const image = surfaceContext.createImageData(cols, rows);
+  const pixels = image.data;
+  return { cell, cols, rows, thresholds, surface, surfaceContext, image, pixels, lastKey: "" };
 }
 
 function renderDissolve(canvas, cache, progress, color, cx, cy, key) {
@@ -199,21 +254,34 @@ function renderDissolve(canvas, cache, progress, color, cx, cy, key) {
   if (cache.lastKey === cacheKey) return;
   cache.lastKey = cacheKey;
   const ctx = canvas.getContext("2d");
-  const ratio = Math.min(devicePixelRatio || 1, 2);
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, innerWidth, innerHeight);
+  const ratio = Math.min(devicePixelRatio || 1, 1.5);
   canvas.style.visibility = p > 0 && p < 1 ? "visible" : "hidden";
-  if (p <= 0 || p >= 1) return;
-  ctx.fillStyle = color;
-  const { cell, cols, rows, values, maxDist } = cache;
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      const px = x * cell + cell / 2;
-      const py = y * cell + cell / 2;
-      const radial = .6 * (Math.hypot(px - cx, py - cy) / maxDist) + .4 * values[y * cols + x];
-      if (radial < p) ctx.fillRect(x * cell, y * cell, cell + 1, cell + 1);
-    }
+  if (p <= 0 || p >= 1) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    return;
   }
+  const hex = color.slice(1);
+  const red = parseInt(hex.slice(0, 2), 16);
+  const green = parseInt(hex.slice(2, 4), 16);
+  const blue = parseInt(hex.slice(4, 6), 16);
+  const { cols, thresholds, surfaceContext, image, pixels, surface } = cache;
+  for (let i = 0; i < thresholds.length; i++) {
+    const offset = i * 4;
+    const alpha = thresholds[i] < p ? 255 : 0;
+    pixels[offset] = red;
+    pixels[offset + 1] = green;
+    pixels[offset + 2] = blue;
+    pixels[offset + 3] = alpha;
+  }
+  surfaceContext.putImageData(image, 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(surface, 0, 0, canvas.width, canvas.height);
+}
+
+function scheduleAnimation() {
+  if (!animationFrame) animationFrame = requestAnimationFrame(animate);
 }
 
 function updateOrbitRing(radius) {
@@ -230,37 +298,120 @@ function isPortraitMobile() {
   return innerWidth < 820 && innerHeight > innerWidth;
 }
 
+function layoutOrbit() {
+  const mobile = isPortraitMobile();
+  const unit = mobile ? Math.min(innerWidth / 390, innerHeight / 844) : Math.min(innerWidth / 1440, innerHeight / 900);
+  const radius = mobile ? 210 * unit : 420 * unit * .64;
+  const centerY = innerHeight * (mobile ? .4 : .455);
+  updateOrbitRing(radius);
+  const title = $("#orbit h1");
+  const subtitle = $(".orbit-subtitle");
+  const titleTop = centerY + radius + 58 * unit;
+  title.style.top = `${titleTop}px`;
+  subtitle.style.top = `${titleTop + title.offsetHeight + 10 * unit}px`;
+
+  const desktopPositions = [[-1.14, -.5], [1.05, -.78], [-1.12, .5], [1.13, .42], [.5, 1.02]];
+  const mobilePositions = [[-.48, -1.32], [.52, -1.16], [-.5, 1.2], [.5, 1.36], [0, 1.56]];
+  const callouts = [...document.querySelectorAll(".callout")];
+  callouts.forEach((element, index) => {
+    const [x, y] = (mobile ? mobilePositions : desktopPositions)[index];
+    const width = element.offsetWidth;
+    const height = element.offsetHeight;
+    const anchorX = innerWidth / 2 + x * radius;
+    const anchorY = centerY + y * radius;
+    const left = x < 0
+      ? clamp(anchorX, 8 + width, innerWidth - 8)
+      : x === 0
+        ? clamp(anchorX, 8 + width / 2, innerWidth - 8 - width / 2)
+        : clamp(anchorX, 8, innerWidth - 8 - width);
+    const top = clamp(anchorY, 8 + height / 2, innerHeight - 8 - height / 2);
+    element.style.left = `${left}px`;
+    element.style.top = `${top}px`;
+    element.style.transform = `translate(${x < 0 ? "-100%" : x === 0 ? "-50%" : "0"}, -50%)`;
+  });
+
+  const crops = [[117, 395, 533, 556], [775, 322, 513, 650], [1425, 439, 521, 518], [345, 1126, 556, 585], [1124, 1141, 565, 585]];
+  const chunkPositions = [[-.62, -.6], [.6, -.62], [.98, .1], [.66, .66], [-.7, .62]];
+  const chunks = [...document.querySelectorAll(".chunk")];
+  chunks.forEach((element, index) => {
+    const [x, y] = chunkPositions[index];
+    const crop = crops[index];
+    element.style.backgroundImage = $("#chunks").style.backgroundImage;
+    element.style.backgroundSize = `${2048 / crop[2] * 100}% ${2048 / crop[3] * 100}%`;
+    element.style.backgroundPosition = `${crop[0] / (2048 - crop[2]) * 100}% ${crop[1] / (2048 - crop[3]) * 100}%`;
+    element.style.left = `${innerWidth / 2 + x * radius}px`;
+    element.style.top = `${centerY + y * radius}px`;
+  });
+  orbitLayout = { mobile, unit, radius, centerY, callouts, chunks };
+}
+
 function setHeroFrame(progress) {
+  if (progress >= .42 && !secondClipPreloading) {
+    secondClipPreloading = true;
+    heroB.preload = "auto";
+    heroB.load();
+  }
   const isSecond = progress > .66;
   const video = isSecond ? heroB : heroA;
   const mapped = isSecond ? (progress - .66) / .34 : progress / .66;
   const clip = isSecond ? 1 : 0;
   if (currentVideo !== video) {
-    if (currentVideo) currentVideo.classList.remove("is-visible");
+    if (currentVideo) {
+      currentVideo.classList.remove("is-visible");
+      currentVideo.pause();
+    }
     currentVideo = video;
+    video.preload = "auto";
     currentVideo.classList.add("is-visible");
     currentVideo.pause();
+    video.playbackRate = 1;
   }
   if (video.readyState >= 1 && Number.isFinite(video.duration) && video.duration > 0) {
     const targetTime = clamp(mapped, 0, 1) * Math.max(0, video.duration - .04);
-    if (Math.abs(video.currentTime - targetTime) > .035 && Math.abs(lastVideoTime - targetTime) > .035) {
+    const now = performance.now();
+    const timeError = targetTime - video.currentTime;
+    if (timeError > .045) {
       try {
-        video.currentTime = targetTime;
-        lastVideoTime = targetTime;
+        const rate = clamp(timeError * 3, .25, 1.5);
+        if (Math.abs(video.playbackRate - rate) > .06) video.playbackRate = rate;
+        if (video.paused && video.readyState >= 2) video.play().catch(() => {});
       } catch (error) {
-        console.debug("The browser is still preparing the requested video frame.", error);
+        console.debug("The browser is still preparing the hero video.", error);
       }
+    } else if (timeError < -.045) {
+      video.pause();
+      if (!video.seeking && now - lastVideoSeekAt >= 1000 / 20) {
+        try {
+          video.currentTime = targetTime;
+          lastVideoSeekAt = now;
+        } catch (error) {
+          console.debug("The browser is still preparing the reversed hero frame.", error);
+        }
+      }
+    } else {
+      video.pause();
+      if (Math.abs(video.playbackRate - 1) > .01) video.playbackRate = 1;
     }
-  }
-  if (video.readyState < 2) {
-    heroImg.classList.add("is-visible");
+    if (video.readyState < 2) {
+      heroImg.classList.add("is-visible");
+    } else {
+      heroImg.classList.remove("is-visible");
+    }
   } else {
-    heroImg.classList.remove("is-visible");
+    heroImg.classList.add("is-visible");
   }
   if (clip !== videoSource) {
     videoSource = clip;
-    lastVideoTime = -1;
+    lastVideoSeekAt = 0;
   }
+}
+
+function animationIsActive() {
+  const heroMoving = T === 0 && Tt === 0 && Math.abs(heroP - heroTarget) > .001;
+  const videoCatchingUp = T === 0 && Tt === 0 && currentVideo && !currentVideo.paused;
+  const transitioning = T !== Tt;
+  const orbitBobbing = !reduceMotion && T === Tt && T > 1.1 && T < 2.35;
+  return heroMoving || videoCatchingUp || transitioning || orbitBobbing || queuedStep !== 0;
 }
 
 function transitionDuration(from, to) {
@@ -278,24 +429,34 @@ function requestStep(direction) {
   const now = performance.now();
   if (T !== Tt) {
     queuedStep = direction;
+    scheduleAnimation();
     return;
   }
   const cooldown = T >= 3 && T <= 8 ? 1100 : 350;
   if (now - lastStep < cooldown) {
     queuedStep = direction;
+    scheduleAnimation();
     return;
   }
   const next = clamp(Math.round(T) + direction, 0, 9);
-  if (next === T) return;
+  if (next === T) {
+    queuedStep = 0;
+    return;
+  }
   if (T === 1 && next === 0) heroTarget = .97;
   if (T === 0 && next === 1 && heroP < .985) {
     heroTarget = 1;
+    scheduleAnimation();
     return;
   }
+  transitionFrom = T;
+  transitionStartedAt = now;
+  transitionDurationMs = transitionDuration(Math.floor(T), next) * 1000;
   Tt = next;
   lastStep = now;
   queuedStep = 0;
   updateAnnouncement(next);
+  scheduleAnimation();
 }
 
 function updateAnnouncement(state) {
@@ -312,6 +473,7 @@ function handleWheel(event) {
   if (event.deltaMode === 2) delta *= innerHeight;
   if (T === 0 && Tt === 0) {
     heroTarget = clamp(heroTarget + delta / 2400, 0, 1);
+    scheduleAnimation();
     lastWheel = performance.now();
     recentPeak = Math.max(recentPeak * .9, Math.abs(delta));
     return;
@@ -332,7 +494,10 @@ function handleKey(event) {
   }
   event.preventDefault();
   const direction = down ? 1 : -1;
-  if (T === 0 && Tt === 0) heroTarget = clamp(heroTarget + direction * .16, 0, 1);
+  if (T === 0 && Tt === 0) {
+    heroTarget = clamp(heroTarget + direction * .16, 0, 1);
+    scheduleAnimation();
+  }
   else requestStep(direction);
 }
 
@@ -347,7 +512,10 @@ function handleTouchMove(event) {
   const y = event.touches[0].clientY;
   const delta = touchStartY - y;
   touchStartY = y;
-  if (T === 0 && Tt === 0) heroTarget = clamp(heroTarget + delta * 2.4 / 2400, 0, 1);
+  if (T === 0 && Tt === 0) {
+    heroTarget = clamp(heroTarget + delta * 2.4 / 2400, 0, 1);
+    scheduleAnimation();
+  }
   else {
     touchTotal += delta;
     if (Math.abs(touchTotal) >= 70) {
@@ -382,8 +550,12 @@ function updateHero() {
     heroP += (heroTarget - heroP) * progress;
     if (Math.abs(heroTarget - heroP) < .001) heroP = heroTarget;
     if (heroTarget >= 1 && heroP > .985) {
+      transitionFrom = T;
+      transitionStartedAt = performance.now();
+      transitionDurationMs = transitionDuration(0, 1) * 1000;
       Tt = 1;
       lastStep = performance.now();
+      currentVideo?.pause();
       updateAnnouncement(1);
     } else {
       setHeroFrame(heroP);
@@ -398,7 +570,10 @@ function updateBackground() {
   else if (T > 1 && T <= 2.35) color = "#eee8dc";
   else if (T > 2.35 && T <= 8.45) color = "#17130a";
   else if (T > 8.45) color = "#e7dfd2";
-  bg.style.backgroundColor = color;
+  if (color !== lastStageColor) {
+    bg.style.backgroundColor = color;
+    lastStageColor = color;
+  }
 }
 
 function updateDissolves() {
@@ -424,51 +599,21 @@ function updateOrbit(timeSeconds) {
   const visible = T > 1 && T < 2.35;
   orbit.style.visibility = visible ? "visible" : "hidden";
   orbit.style.opacity = visible ? String(1 - seg(T, 2, 2.2)) : "0";
-  const mobile = isPortraitMobile();
-  const radius = (mobile ? 210 : 420 * Math.min(innerWidth / 1440, innerHeight / 900)) * (mobile ? 1 : .64);
-  const actualRadius = mobile ? 210 * Math.min(innerWidth / 390, innerHeight / 844) : radius;
-  updateOrbitRing(actualRadius);
+  const layout = orbitLayout;
+  if (!layout) return;
   const title = $("#orbit h1");
   const subtitle = $(".orbit-subtitle");
-  const titleTop = innerHeight * (mobile ? .4 : .455) + actualRadius + 58 * (mobile ? Math.min(innerWidth / 390, innerHeight / 844) : Math.min(innerWidth / 1440, innerHeight / 900));
-  title.style.top = `${titleTop}px`;
-  subtitle.style.top = `${titleTop + title.offsetHeight + 10 * (mobile ? Math.min(innerWidth / 390, innerHeight / 844) : Math.min(innerWidth / 1440, innerHeight / 900))}px`;
   const titleP = seg(T, 1.05, 1.5);
   setReveal(title, titleP, 10, 10);
   setReveal(subtitle, seg(T, 1.12, 1.55), 8, 8);
-  const desktopPositions = [[-1.14, -.5], [1.05, -.78], [-1.12, .5], [1.13, .42], [.5, 1.02]];
-  const mobilePositions = [[-.48, -1.32], [.52, -1.16], [-.5, 1.2], [.5, 1.36], [0, 1.56]];
-  document.querySelectorAll(".callout").forEach((el, i) => {
-    const [x, y] = (mobile ? mobilePositions : desktopPositions)[i];
-    const anchorX = innerWidth / 2 + x * actualRadius;
-    const anchorY = innerHeight * (mobile ? .4 : .455) + y * actualRadius;
-    const labelWidth = el.offsetWidth;
-    const labelHeight = el.offsetHeight;
-    const xPx = x < 0
-      ? clamp(anchorX, 8 + labelWidth, innerWidth - 8)
-      : x === 0
-        ? clamp(anchorX, 8 + labelWidth / 2, innerWidth - 8 - labelWidth / 2)
-        : clamp(anchorX, 8, innerWidth - 8 - labelWidth);
-    const yPx = clamp(anchorY, 8 + labelHeight / 2, innerHeight - 8 - labelHeight / 2);
-    el.style.left = `${xPx}px`;
-    el.style.top = `${yPx}px`;
-    el.style.transform = `translate(${x < 0 ? "-100%" : x === 0 ? "-50%" : "0"}, -50%)`;
+  layout.callouts.forEach((el, i) => {
     const p = seg(T, 1.22 + .12 * i, 1.48 + .12 * i);
     el.style.opacity = String(easeOutCubic(p));
     el.style.filter = `blur(${(1 - p) * 6}px)`;
   });
-  const crops = [[117, 395, 533, 556], [775, 322, 513, 650], [1425, 439, 521, 518], [345, 1126, 556, 585], [1124, 1141, 565, 585]];
-  const chunkPositions = [[-.62, -.6], [.6, -.62], [.98, .1], [.66, .66], [-.7, .62]];
   const rotations = [14, -22, 8, -12, 18];
-  document.querySelectorAll(".chunk").forEach((el, i) => {
-    const [x, y] = chunkPositions[i];
+  layout.chunks.forEach((el, i) => {
     const p = seg(T, 1.12 + .05 * i, 1.35 + .05 * i);
-    const crop = crops[i];
-    el.style.backgroundImage = $("#chunks").style.backgroundImage;
-    el.style.backgroundSize = `${2048 / crop[2] * 100}% ${2048 / crop[3] * 100}%`;
-    el.style.backgroundPosition = `${crop[0] / (2048 - crop[2]) * 100}% ${crop[1] / (2048 - crop[3]) * 100}%`;
-    el.style.left = `${innerWidth / 2 + x * actualRadius}px`;
-    el.style.top = `${innerHeight * (mobile ? .4 : .455) + y * actualRadius}px`;
     el.style.opacity = String(easeOutCubic(p));
     const bob = reduceMotion ? 0 : Math.sin(2.1 * timeSeconds + 1.7 * i) * 4;
     const idleRotation = reduceMotion ? 0 : Math.sin(1.6 * timeSeconds + i) * 4;
@@ -492,27 +637,32 @@ function updateCarousel() {
   const nearest = clamp(Math.round(position), 0, 5);
   const flavour = flavours[nearest];
   const textOpacity = seg(T, 2.65, 3) * fadeOut * (1 - Math.sin(Math.PI * frac));
-  $("#flavourName").textContent = flavour.name;
+  if ($("#flavourName").textContent !== flavour.name) $("#flavourName").textContent = flavour.name;
   $("#flavourName").style.color = flavour.ink;
   $("#flavourName").style.opacity = String(textOpacity);
   $("#flavourName").style.filter = `blur(${(1 - textOpacity) * 4}px)`;
-  $("#flavourDescription").textContent = flavour.description;
+  if ($("#flavourDescription").textContent !== flavour.description) $("#flavourDescription").textContent = flavour.description;
   $("#flavourDescription").style.opacity = String(textOpacity);
   $("#flavourDescription").style.pointerEvents = T >= 3 && T <= 8 ? "auto" : "none";
   const controlsP = seg(T, 2.7, 3.05) * fadeOut;
   setReveal($(".controls"), controlsP, 14, 0);
   $(".controls").style.pointerEvents = T >= 3 && T <= 8 ? "auto" : "none";
-  const first = flavours[Math.floor(position)];
-  const second = flavours[Math.min(5, Math.ceil(position))];
+  const firstIndex = Math.floor(position);
+  const secondIndex = Math.min(5, Math.ceil(position));
   const mix = position - Math.floor(position);
-  const glow = new THREE.Color(first.glow).lerp(new THREE.Color(second.glow), mix);
-  $("#glow").style.background = `radial-gradient(closest-side, #${glow.getHexString()}, transparent)`;
-  $("#glow").style.width = `${Math.max(120, innerWidth * .38)}px`;
-  $("#glow").style.height = `${Math.max(50, innerHeight * .11)}px`;
-  $("#glow").style.left = `${innerWidth / 2}px`;
-  $("#glow").style.top = `${innerHeight * .66}px`;
-  $("#glow").style.transform = "translate(-50%, -50%)";
-  $("#glow").style.opacity = String(seg(T, 2.5, 3) * (1 - seg(T, 8, 8.3)) * .8);
+  const firstGlow = flavourGlowColors[firstIndex];
+  const secondGlow = flavourGlowColors[secondIndex];
+  const glow = firstGlow.map((channel, index) => Math.round(lerp(channel, secondGlow[index], mix)));
+  const glowElement = $("#glow");
+  const glowStyle = `radial-gradient(closest-side, #${glow.map((channel) => channel.toString(16).padStart(2, "0")).join("")}, transparent)`;
+  if (glowElement.style.background !== glowStyle) glowElement.style.background = glowStyle;
+  if (glowElement.style.width !== `${Math.max(120, innerWidth * .38)}px`) glowElement.style.width = `${Math.max(120, innerWidth * .38)}px`;
+  if (glowElement.style.height !== `${Math.max(50, innerHeight * .11)}px`) glowElement.style.height = `${Math.max(50, innerHeight * .11)}px`;
+  if (glowElement.style.left !== `${innerWidth / 2}px`) glowElement.style.left = `${innerWidth / 2}px`;
+  if (glowElement.style.top !== `${innerHeight * .66}px`) glowElement.style.top = `${innerHeight * .66}px`;
+  if (glowElement.style.transform !== "translate(-50%, -50%)") glowElement.style.transform = "translate(-50%, -50%)";
+  const glowOpacity = String(seg(T, 2.5, 3) * (1 - seg(T, 8, 8.3)) * .8);
+  if (glowElement.style.opacity !== glowOpacity) glowElement.style.opacity = glowOpacity;
 }
 
 function updateStory() {
@@ -559,7 +709,15 @@ function poseForState(state) {
 }
 
 function updateJars() {
-  if (!renderer || !scene || !camera) return;
+  if (!renderer || !scene || !camera) {
+    const pose = poseForState(T);
+    fallbackJar.classList.toggle("is-visible", T > .45 && T < 8.45);
+    fallbackJar.style.left = `${pose.x}px`;
+    fallbackJar.style.top = `${pose.y}px`;
+    fallbackJar.style.setProperty("--jar-scale", "1");
+    fallbackJar.style.setProperty("--jar-tilt", `${pose.rz}deg`);
+    return;
+  }
   const transition = T <= 2 ? T : T;
   const mobile = isPortraitMobile();
   const u = mobile ? Math.min(innerWidth / 390, innerHeight / 844) : Math.min(innerWidth / 1440, innerHeight / 900);
@@ -573,7 +731,7 @@ function updateJars() {
   let anyVisible = false;
   for (let i = 0; i < flavours.length; i++) {
     const root = jarGroups[i];
-    if (!root) continue;
+    if (!root || !root.userData.warmed) continue;
     let x = centerPose.x;
     let y = centerPose.y;
     let height = centerPose.h;
@@ -614,13 +772,16 @@ function updateJars() {
     root.position.set((x - innerWidth / 2) * worldPerPixel(), (innerHeight / 2 - y) * worldPerPixel(), 0);
     root.scale.setScalar(height * worldPerPixel());
     root.rotation.set(0, spin, THREE.MathUtils.degToRad(rotation));
-    root.traverse((node) => {
-      if (!node.isMesh) return;
-      const mats = Array.isArray(node.material) ? node.material : [node.material];
-      mats.forEach((material) => {
-        if (material.userData.baseColor) material.color.copy(material.userData.baseColor).multiplyScalar(dim);
+    if (root.userData.lastDim !== dim) {
+      root.traverse((node) => {
+        if (!node.isMesh) return;
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        mats.forEach((material) => {
+          if (material.userData.baseColor) material.color.copy(material.userData.baseColor).multiplyScalar(dim);
+        });
       });
-    });
+      root.userData.lastDim = dim;
+    }
     root.visible = (i === 0 && T <= 3) || inCarousel;
     anyVisible ||= root.visible;
   }
@@ -635,21 +796,26 @@ function updateJars() {
   const lidProgress = easeOutBack(seg(T, .45, .85), 1.15);
   fallbackJar.style.setProperty("--lid-offset", `${T < 1 ? -(1 - lidProgress) * innerHeight * .55 : 0}px`);
   const label = $(".jar-label span");
-  label.textContent = active.name === "Gula Melaka" ? "GULA MELAKA" : active.name.toUpperCase();
+  const labelText = active.name === "Gula Melaka" ? "GULA MELAKA" : active.name.toUpperCase();
+  if (label.textContent !== labelText) label.textContent = labelText;
   $("#gl").style.visibility = anyVisible ? "visible" : "hidden";
-  if (anyVisible) renderer.render(scene, camera);
+  if (anyVisible && !(T === 2 && Tt === 2 && lastRenderedState === 2)) {
+    renderer.render(scene, camera);
+    lastRenderedState = T;
+  }
 }
 
 function animate(now) {
+  animationFrame = 0;
   dt = Math.min(.1, Math.max(0, (now - lastFrame) / 1000));
   lastFrame = now;
   updateHero();
   if (T !== Tt) {
-    const direction = Math.sign(Tt - T);
-    const duration = transitionDuration(Math.floor(T), Tt);
-    const increment = dt / duration;
-    T = direction > 0 ? Math.min(T + increment, Tt) : Math.max(T - increment, Tt);
+    const progress = clamp((now - transitionStartedAt) / transitionDurationMs, 0, 1);
+    T = lerp(transitionFrom, Tt, easeInOutCubic(progress));
+    if (progress === 1) T = Tt;
   }
+  if (!threeStarted && T >= 1) initThree();
   updateBackground();
   updateDissolves();
   updateOrbit(now / 1000);
@@ -669,7 +835,7 @@ function animate(now) {
     queuedStep = 0;
     requestStep(queued);
   }
-  requestAnimationFrame(animate);
+  if (animationIsActive()) scheduleAnimation();
 }
 
 function bindEvents() {
@@ -684,17 +850,21 @@ function bindEvents() {
   $("#addToBasket").addEventListener("click", () => showToast(`${flavours[clamp(Math.round(T - 3), 0, 5)].name} added to your basket.`));
   $("#shopNow").addEventListener("click", () => {
     T = Tt = 3;
+    transitionFrom = T;
     updateAnnouncement(3);
     showToast("Choose a flavour to add to your basket.");
+    scheduleAnimation();
   });
   $("#menuToggle").addEventListener("click", () => $("#menuPanel").classList.contains("is-open") ? closeMenu() : openMenu());
   $("#menuPanel").addEventListener("click", (event) => {
     const button = event.target.closest("[data-go]");
     if (!button) return;
     T = Tt = Number(button.dataset.go);
+    transitionFrom = T;
     if (T === 0) heroP = heroTarget = 0;
     updateAnnouncement(T);
     closeMenu();
+    scheduleAnimation();
   });
   heroA.addEventListener("error", () => {
     if (heroA.dataset.fallback !== "true") {
@@ -712,6 +882,9 @@ function bindEvents() {
 }
 
 resize();
-initThree();
 bindEvents();
-requestAnimationFrame(animate);
+scheduleAnimation();
+document.fonts.ready.then(() => {
+  layoutOrbit();
+  scheduleAnimation();
+});
