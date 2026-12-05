@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#ded5c4">
+    <meta name="description" content="KALAPA Coconut Kaya — a slow-made taste of home.">
+    <title>KALAPA — Coconut Kaya</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600&family=Figtree:wght@400;500;600;700&family=Parisienne&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        }
+      }
+    </script>
+    <script type="module" src="script.js"></script>
+  </head>
+  <body>
+    <main id="stage" aria-label="KALAPA Coconut Kaya interactive story">
+      <span id="top" class="sr-only"></span>
+      <div id="bg" aria-hidden="true"></div>
+      <img id="heroImg" class="is-visible" alt="" aria-hidden="true">
+      <video id="heroVideoA" muted playsinline preload="auto" aria-hidden="true"></video>
+      <video id="heroVideoB" muted playsinline preload="auto" aria-hidden="true"></video>
+      <section id="story" aria-label="The KALAPA story">
+        <video id="storyVid" muted loop playsinline crossorigin="anonymous"></video>
+        <div class="story-shade" aria-hidden="true"></div>
+      </section>
+      <canvas id="dissA" aria-hidden="true"></canvas>
+      <div id="glow" aria-hidden="true"></div>
+      <svg id="orbitBack" aria-hidden="true"><circle cx="50%" cy="50%" r="49%"></circle></svg>
+      <canvas id="gl" aria-hidden="true"></canvas>
+
+      <div id="jarFallback" class="jar-fallback" aria-hidden="true">
+        <span class="jar-lid"></span>
+        <span class="jar-neck"></span>
+        <span class="jar-glass"></span>
+        <span class="jar-label"><span>KALAPA</span><small>COCONUT KAYA</small></span>
+        <span class="jar-base"></span>
+      </div>
+
+      <section id="orbit" aria-label="What makes our kaya special">
+        <h1>COCONUT KAYA</h1>
+        <p class="orbit-subtitle">stirred for four slow hours</p>
+        <div class="callout" data-callout="0">Pandan-scented <b></b></div>
+        <div class="callout" data-callout="1"><b></b> No preservatives</div>
+        <div class="callout" data-callout="2">Fresh coconut milk <b></b></div>
+        <div class="callout" data-callout="3"><b></b> Free-range eggs</div>
+        <div class="callout" data-callout="4"><b></b> Four ingredients</div>
+        <div id="chunks" aria-hidden="true">
+          <span class="chunk" data-chunk="0"></span>
+          <span class="chunk" data-chunk="1"></span>
+          <span class="chunk" data-chunk="2"></span>
+          <span class="chunk" data-chunk="3"></span>
+          <span class="chunk" data-chunk="4"></span>
+        </div>
+      </section>
+
+      <canvas id="dissB" aria-hidden="true"></canvas>
+
+      <section id="car" aria-label="Choose a flavour">
+        <h2>MADE BY THE SPOON</h2>
+        <p class="car-subtitle">one clay pot at a time</p>
+        <p id="flavourName" class="flavour-name" aria-live="polite">Classic</p>
+        <p id="flavourDescription" class="flavour-description">Fresh coconut milk and eggs, stirred until silky.</p>
+        <div class="controls">
+          <button class="arrow" id="prevFlavour" type="button" aria-label="Previous flavour">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5"/></svg>
+          </button>
+          <button class="pill" id="addToBasket" type="button">Add to basket</button>
+          <button class="arrow" id="nextFlavour" type="button" aria-label="Next flavour">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+          </button>
+        </div>
+      </section>
+
+      <section id="storyUI" aria-label="From a hawker stall to your table">
+        <div class="story-copy">
+          <h2>FROM A HAWKER<br>STALL</h2>
+          <p class="story-script">to your weekend table</p>
+          <p class="story-paragraph">A traditional recipe, passed down through generations. Made with simple, natural ingredients, for a rich, creamy taste that brings people together.</p>
+          <div class="story-rule"></div>
+          <div class="stats">
+            <div><strong>5</strong><span>ingredients</span></div>
+            <div><strong>30</strong><span>jars a batch</span></div>
+            <div><strong>250g</strong><span>every jar</span></div>
+          </div>
+          <button class="pill shop-pill" id="shopNow" type="button">Shop now</button>
+        </div>
+      </section>
+
+      <nav id="nav" aria-label="Main navigation">
+        <span class="nav-text">EN / ID</span>
+        <a class="brand" href="#top" aria-label="KALAPA home">
+          <svg viewBox="0 0 40 30" aria-hidden="true">
+            <path d="M6 27C14 21 22 13 33 4M10 23 5 17m9 3-1-8m3 4 5-8m-1 5 9-5m-6 10 8-2m-11 5 7 2" />
+          </svg>
+          <span>KALAPA</span>
+        </a>
+        <button id="menuToggle" class="menu-toggle" type="button" aria-expanded="false">
+          <span>MENU</span><i aria-hidden="true"></i>
+        </button>
+      </nav>
+      <div id="menuPanel" class="menu-panel" aria-hidden="true">
+        <button type="button" data-go="0">The beginning</button>
+        <button type="button" data-go="1">Our ingredients</button>
+        <button type="button" data-go="3">Find your flavour</button>
+        <button type="button" data-go="9">Our story</button>
+      </div>
+      <div id="hint" aria-hidden="true"><span>SCROLL</span><i></i></div>
+      <div id="toast" role="status" aria-live="polite"></div>
+      <div class="sr-only" id="stateAnnouncement" aria-live="polite"></div>
+    </main>
+  </body>
+</html>
